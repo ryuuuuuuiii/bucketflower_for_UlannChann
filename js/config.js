@@ -60,7 +60,7 @@
     CELL_FILL: 0.56,
     BRIGHTNESS: 1.24,
     OUTLINE: 0.55,
-    PREVIEW_DETAIL: 0.45,
+    PREVIEW_DETAIL: 0.72,
     PAPER_GRAIN: 1.5,
 
     DOME_CENTER: new Float32Array([0.0, -0.45, 0.0]),

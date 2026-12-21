@@ -137,6 +137,31 @@
       const trail = this._buildTrail();
       const refSpan = Math.min(width, height);
       this.intro = new Intro(refSpan, height, plan.arrive, plan.weight, trail.x, trail.y, CFG.INTRO_DOTS);
+
+      // Zero-allocation reusable per-frame scratch buffers
+      this._turn = new Float32Array(9);
+      this._bloomBuf = new Float32Array(this.lilies.count);
+      this._tmpP = new Float32Array(3);
+      this._tmpN = new Float32Array(3);
+      this._flyPos = this.butterfly ? new Float32Array(this.butterfly.totalCount * 3) : null;
+      this._flyNrm = this.butterfly ? new Float32Array(this.butterfly.totalCount * 3) : null;
+      const dotCap = this.intro.dotCount;
+      this._dotX = new Float32Array(dotCap);
+      this._dotY = new Float32Array(dotCap);
+      this._dotR = new Float32Array(dotCap);
+      this._dotG = new Float32Array(dotCap);
+      this._dotB = new Float32Array(dotCap);
+      this._dotOut = { x: this._dotX, y: this._dotY, r: this._dotR, g: this._dotG, b: this._dotB };
+      this._renderOut = {
+        color: this.cellColBuf,
+        material: this.cellMatBuf,
+        angleDeg: 30,
+        bloom: 0,
+        zoom: 1,
+        forming: true,
+        t: 0,
+        projectPickFn: null
+      };
     }
 
     _buildTrail() {
@@ -177,7 +202,7 @@
 
     bloom(phase, t) {
       const cnt = this.lilies.count;
-      const out = new Float32Array(cnt);
+      const out = this._bloomBuf;
       const span = CFG.BLOOM_END - CFG.BLOOM_START;
       for (let i = 0; i < cnt; i++) {
         const ord = 0.30 * (1 - i / (cnt - 1));
@@ -197,7 +222,7 @@
     }
 
     adapt(elapsedSec) {
-      const change = elapsedSec > 1.15 / CFG.FPS ? 0.92 : 1.02;
+      const change = elapsedSec > 1.35 / CFG.FPS ? 0.94 : 1.03;
       this.detail = Math.min(1.0, Math.max(CFG.PREVIEW_DETAIL, this.detail * change));
     }
 
@@ -401,11 +426,10 @@
       const cy = Math.cos(yaw), sy = Math.sin(yaw);
       const cx = Math.cos(tilt), sx = Math.sin(tilt);
 
-      const turn = new Float32Array([
-        cy, sx * sy, -cx * sy,
-        0, cx, sx,
-        sy, -sx * cy, cx * cy
-      ]);
+      const turn = this._turn;
+      turn[0] = cy; turn[1] = sx * sy; turn[2] = -cx * sy;
+      turn[3] = 0;  turn[4] = cx;      turn[5] = sx;
+      turn[6] = sy; turn[7] = -sx * cy; turn[8] = cx * cy;
 
       const close = this.closeness(postSec);
       const baseZoom = Math.pow(CFG.CLOSEUP_ZOOM, close);
@@ -434,8 +458,8 @@
         const rawP = posed.pos;
         const rawN = posed.nrm;
         const fn = this.butterfly.totalCount;
-        flyPos = new Float32Array(fn * 3);
-        flyNrm = new Float32Array(fn * 3);
+        flyPos = this._flyPos;
+        flyNrm = this._flyNrm;
         const cu = Math.cos(userYaw), su = Math.sin(userYaw);
         for (let i = 0; i < fn; i++) {
           const i3 = i * 3;
@@ -474,7 +498,7 @@
       cellMat.fill(0);
 
       let visCount = 0;
-      const tmpP = new Float32Array(3);
+      const tmpP = this._tmpP;
       const focalZoom = this.focal * zoom;
       const invCW = 1.0 / this.cellW;
       const invCH = 1.0 / this.cellH;
@@ -510,7 +534,7 @@
       }
 
       const slab = 0.040 / Math.sqrt(zoom);
-      const tmpN = new Float32Array(3);
+      const tmpN = this._tmpN;
       const keyL = CFG.KEY_LIGHT;
       const rimL = CFG.RIM_LIGHT;
       const pShadowR = CFG.PETAL_SHADOW[0] / 255.0 - 1.0;
@@ -530,8 +554,9 @@
         let vx = -px;
         let vy = -py;
         let vz = CFG.CAMERA_DISTANCE - pz;
-        const vLen = Math.hypot(vx, vy, vz) || 1e-9;
-        vx /= vLen; vy /= vLen; vz /= vLen;
+        const vLen = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1e-9;
+        const invV = 1.0 / vLen;
+        vx *= invV; vy *= invV; vz *= invV;
 
         let nx = tmpN[0], ny = tmpN[1], nz = tmpN[2];
         let facing = nx * vx + ny * vy + nz * vz;
@@ -541,16 +566,17 @@
         }
 
         const key = nx * keyL[0] + ny * keyL[1] + nz * keyL[2];
-        const diffuse = Math.max((key + 0.35) / 1.35, 0.0);
-        const rimDot = Math.max(nx * rimL[0] + ny * rimL[1] + nz * rimL[2], 0.0);
+        const diffuse = key > -0.35 ? (key + 0.35) * 0.74074074 : 0.0;
+        const rimDot = nx * rimL[0] + ny * rimL[1] + nz * rimL[2];
         const oneMinusF = 1.0 - facing;
-        const rim = rimDot * oneMinusF * oneMinusF;
+        const rim = rimDot > 0 ? rimDot * oneMinusF * oneMinusF : 0.0;
 
-        let hx2 = keyL[0] + vx;
-        let hy2 = keyL[1] + vy;
-        let hz2 = keyL[2] + vz;
-        const hLen = Math.hypot(hx2, hy2, hz2) || 1e-9;
-        const mirror = Math.max((nx * hx2 + ny * hy2 + nz * hz2) / hLen, 0.0);
+        const hx2 = keyL[0] + vx;
+        const hy2 = keyL[1] + vy;
+        const hz2 = keyL[2] + vz;
+        const hLen = Math.sqrt(hx2 * hx2 + hy2 * hy2 + hz2 * hz2) || 1e-9;
+        const mDot = (nx * hx2 + ny * hy2 + nz * hz2) / hLen;
+        const mirror = mDot > 0 ? mDot : 0.0;
 
         const mat = this.material[id];
         const amb = CFG.AMBIENT[mat];
@@ -637,7 +663,7 @@
         }
       }
 
-      this._closeGaps();
+      this._closeGaps(2);
 
       let bloomMean = 0;
       for (let i = 0; i < bloomArr.length; i++) bloomMean += bloomArr[i];
@@ -645,15 +671,14 @@
 
       let projectPickFn = null;
       if (forming) {
-        projectPickFn = (flyingSlots, pickArr) => {
-          const m = flyingSlots.length;
-          const ox = new Float32Array(m);
-          const oy = new Float32Array(m);
-          const or = new Float32Array(m);
-          const og = new Float32Array(m);
-          const ob = new Float32Array(m);
-          const tp = new Float32Array(3);
-          for (let k = 0; k < m; k++) {
+        projectPickFn = (flyingSlots, flyCount, pickArr) => {
+          const ox = this._dotX;
+          const oy = this._dotY;
+          const or = this._dotR;
+          const og = this._dotG;
+          const ob = this._dotB;
+          const tp = this._tmpP;
+          for (let k = 0; k < flyCount; k++) {
             const id = pickArr[flyingSlots[k]];
             this._pointPosition(id, tp, 0, turn, prep, curves, null);
             const d = Math.max(0.2, CFG.CAMERA_DISTANCE - tp[2]);
@@ -668,30 +693,28 @@
             og[k] = tg * boost;
             ob[k] = tb * boost;
           }
-          return { x: ox, y: oy, r: or, g: og, b: ob };
+          return this._dotOut;
         };
       }
 
-      return {
-        color: cellCol,
-        material: cellMat,
-        angleDeg: (yaw * 180) / Math.PI,
-        bloom: bloomMean,
-        zoom,
-        forming,
-        t,
-        projectPickFn
-      };
+      const out = this._renderOut;
+      out.angleDeg = (yaw * 180) / Math.PI;
+      out.bloom = bloomMean;
+      out.zoom = zoom;
+      out.forming = forming;
+      out.t = t;
+      out.projectPickFn = projectPickFn;
+      return out;
     }
 
-    _closeGaps() {
+    _closeGaps(passes = 2) {
       const rows = this.rows;
       const cols = this.cols;
       const near = this.nearCopy;
       const col = this.cellColBuf;
       const mat = this.cellMatBuf;
 
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < passes; pass++) {
         for (let r = 0; r < rows; r++) {
           const rOff = r * cols;
           for (let c = 1; c < cols - 1; c++) {
@@ -745,6 +768,7 @@
       pCtx.font = this.fontSpec;
       this.cellW = Math.max(5, Math.round(pCtx.measureText("0").width));
       this.cellH = Math.max(7, Math.round(fontSize * CFG.LINE_HEIGHT));
+      this.fillGray = Math.round(256 * CFG.CELL_FILL);
 
       this.scene = new Scene(width, height, this.cellW, this.cellH);
       this.gridW = this.scene.cols * this.cellW;
@@ -867,16 +891,25 @@
 
           const gBase = chIdx * cellPixels;
           const pxBase = c * cw;
+          const fillG = this.fillGray;
+          // Bit-exact fast path: ~80% of glyph pixels are either un-inked cell fill or full ink
+          const fillPacked =
+            (0xff000000 | (((cb * fillG) >> 8) << 16) | (((cg * fillG) >> 8) << 8) | ((cr * fillG) >> 8)) >>> 0;
+          const inkPacked = (0xff000000 | (cb << 16) | (cg << 8) | cr) >>> 0;
 
           for (let py = 0; py < ch; py++) {
             const dstRow = (pyBase + py) * gridW + pxBase;
             const gRow = gBase + py * cw;
             for (let px = 0; px < cw; px++) {
               const g = atlas[gRow + px];
-              const pr = (cr * g) >> 8;
-              const pg = (cg * g) >> 8;
-              const pb = (cb * g) >> 8;
-              buf32[dstRow + px] = (0xff000000 | (pb << 16) | (pg << 8) | pr) >>> 0;
+              if (g === fillG) {
+                buf32[dstRow + px] = fillPacked;
+              } else if (g === 256) {
+                buf32[dstRow + px] = inkPacked;
+              } else {
+                buf32[dstRow + px] =
+                  (0xff000000 | (((cb * g) >> 8) << 16) | (((cg * g) >> 8) << 8) | ((cr * g) >> 8)) >>> 0;
+              }
             }
           }
         }

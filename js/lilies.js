@@ -69,12 +69,7 @@
           off += sp.count;
         }
 
-        const rank = new Int32Array(n);
-        for (let i = 0; i < n; i++) rank[i] = i;
-        Array.prototype.sort.call(rank, (a, b) => {
-          const d = bOrd[a] - bOrd[b];
-          return d !== 0 ? d : a - b;
-        });
+        const rank = M.stableOrderRank(bOrd, n);
 
         const sBlock = {
           count: n,
@@ -206,6 +201,17 @@
         this.open0Table[i] = M.interp1D(s, knots, open0Deg);
         this.open1Table[i] = M.interp1D(s, knots, open1Deg);
       }
+
+      // Reusable per-frame buffers (zero per-frame allocations)
+      const curveSize = this.count * 2 * (this.STEPS + 1);
+      this._sinT = new Float32Array(curveSize);
+      this._cosT = new Float32Array(curveSize);
+      this._rArr = new Float32Array(curveSize);
+      this._hArr = new Float32Array(curveSize);
+      this._curvesOut = { sin: this._sinT, cos: this._cosT, r: this._rArr, h: this._hArr, bloom: null };
+      this._rf = new Float32Array(this.count * 9);
+      this._ro = new Float32Array(this.count * 3);
+      this._prepOut = { rf: this._rf, ro: this._ro };
     }
 
     _surface(s, v, width, wavePhase) {
@@ -493,13 +499,13 @@
     }
 
     computeCurves(bloom) {
-      const rows = this.count * 2;
       const cols = this.STEPS + 1;
-      const sinT = new Float32Array(rows * cols);
-      const cosT = new Float32Array(rows * cols);
-      const rArr = new Float32Array(rows * cols);
-      const hArr = new Float32Array(rows * cols);
+      const sinT = this._sinT;
+      const cosT = this._cosT;
+      const rArr = this._rArr;
+      const hArr = this._hArr;
       const stepLen = CFG.LILY_LENGTH / this.STEPS;
+      const degToRad = Math.PI / 180;
 
       for (let lily = 0; lily < this.count; lily++) {
         const bl = bloom[lily];
@@ -510,7 +516,7 @@
           let cumCos = 0;
           for (let i = 0; i < cols; i++) {
             const cl = this.closedTable[i];
-            const theta = ((cl + (openTbl[i] - cl) * bl) * Math.PI) / 180;
+            const theta = (cl + (openTbl[i] - cl) * bl) * degToRad;
             const sn = Math.sin(theta);
             const cs = Math.cos(theta);
             cumSin += sn;
@@ -523,13 +529,14 @@
           }
         }
       }
-      return { sin: sinT, cos: cosT, r: rArr, h: hArr, bloom };
+      this._curvesOut.bloom = bloom;
+      return this._curvesOut;
     }
 
     // Pre-rotates lily frames & origins by camera turn matrix for O(1) lookup per point
     prepareFrames(turn) {
-      const rf = new Float32Array(this.count * 9);
-      const ro = new Float32Array(this.count * 3);
+      const rf = this._rf;
+      const ro = this._ro;
       for (let l = 0; l < this.count; l++) {
         const fOff = l * 9;
         for (let row = 0; row < 3; row++) {
@@ -545,7 +552,7 @@
         ro[o3 + 1] = ox * turn[1] + oy * turn[4] + oz * turn[7];
         ro[o3 + 2] = ox * turn[2] + oy * turn[5] + oz * turn[8];
       }
-      return { rf, ro };
+      return this._prepOut;
     }
   }
 

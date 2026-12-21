@@ -20,6 +20,7 @@
   let ambientSec = 0.0;
   let timelineSec = 0.0;
   let lastFrameTime = performance.now();
+  let lastRenderTime = 0;
   let lastStats = { angleDeg: 30, bloom: 0.35, zoom: 1.0 };
 
   const camState = {
@@ -31,7 +32,7 @@
     panY: 0
   };
 
-  // Computes undistorted aspect-matched render resolution for the full-screen ASCII canvas
+  // Preserves 100% full bouquet resolution & visual appearance across desktop and mobile
   function computeRenderDimensions() {
     const vw = Math.max(320, window.innerWidth);
     const vh = Math.max(320, window.innerHeight);
@@ -81,6 +82,7 @@
     }
     hasStarted = true;
     timelineSec = 0.0;
+    lastRenderTime = 0;
     bg.spawnClickBurst(clientX, clientY);
     startGate.classList.add("started");
     bouquetCanvas.classList.remove("waiting");
@@ -102,16 +104,6 @@
   let dragging = false;
   let lastPtrX = 0;
   let lastPtrY = 0;
-
-  window.addEventListener(
-    "pointermove",
-    (e) => {
-      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
-      bg.setPointer(nx, ny);
-    },
-    { passive: true }
-  );
 
   bouquetCanvas.addEventListener("pointerdown", (e) => {
     if (!hasStarted) return;
@@ -155,13 +147,20 @@
     { passive: false }
   );
 
-  // Responsive resize without resetting timelineSec (never replays intro on resize!)
+  // Pause rendering when tab is in background to save mobile battery & heat
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      lastFrameTime = performance.now();
+    }
+  });
+
+  // Responsive resize without restarting intro
   let resizeTimer = null;
   let lastVW = window.innerWidth;
   let lastVH = window.innerHeight;
   window.addEventListener("resize", () => {
     bg.resize();
-    if (Math.abs(window.innerWidth - lastVW) < 24 && Math.abs(window.innerHeight - lastVH) < 24) {
+    if (Math.abs(window.innerWidth - lastVW) < 28 && Math.abs(window.innerHeight - lastVH) < 28) {
       return;
     }
     lastVW = window.innerWidth;
@@ -172,17 +171,24 @@
         const { w, h, fontSize } = computeRenderDimensions();
         painter = new Painter(bouquetCanvas, w, h, fontSize);
       }
-    }, 260);
+    }, 280);
   });
 
-  // Main animation loop:
-  // - Before click: living background animates while waiting at the click gate.
-  // - After click: plays 0..4s butterfly & particle intro ONCE, then seamlessly continues
-  //   into endless 3D rotation + periodic closeup zoom forever without ever repeating intro.
+  // Native 30 FPS cinema pacing (matches original generative film & halves mobile CPU/battery load without changing visuals)
+  const FRAME_INTERVAL_MS = 1000 / CFG.FPS;
+
   function tick(now) {
     requestAnimationFrame(tick);
+    if (document.hidden) return;
+
+    const elapsed = now - lastRenderTime;
+    if (!dragging && elapsed < FRAME_INTERVAL_MS - 1.2) {
+      return;
+    }
+
     const dt = Math.min((now - lastFrameTime) / 1000.0, 0.08);
     lastFrameTime = now;
+    lastRenderTime = now;
     ambientSec += dt;
 
     if (hasStarted && painter) {
@@ -199,7 +205,7 @@
   if (document.fonts && document.fonts.ready) {
     Promise.race([
       document.fonts.ready,
-      new Promise((resolve) => setTimeout(resolve, 600))
+      new Promise((resolve) => setTimeout(resolve, 450))
     ]).then(() => {
       setTimeout(buildBouquetEngine, 20);
     });

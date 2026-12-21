@@ -39,6 +39,9 @@ body {
   display: block;
   z-index: 1;
   pointer-events: none;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 
 #bouquet-canvas {
@@ -50,8 +53,6 @@ body {
   z-index: 2;
   cursor: grab;
   touch-action: none;
-  filter: drop-shadow(0 16px 44px rgba(245, 76, 152, 0.16))
-          drop-shadow(0 0 26px rgba(86, 188, 255, 0.09));
   opacity: 1;
   transition: opacity 0.55s ease;
 }

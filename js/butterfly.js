@@ -97,6 +97,11 @@
       }
       this.material = new Uint8Array(this.totalCount);
       this.material.fill(CFG.WING_M);
+
+      // Preallocated pose buffers (zero per-frame allocations)
+      this._outPos = new Float32Array(this.totalCount * 3);
+      this._outNrm = new Float32Array(this.totalCount * 3);
+      this._poseOut = { pos: this._outPos, nrm: this._outNrm };
     }
 
     static path(seconds) {
@@ -133,9 +138,8 @@
       const wy = now[1] - 0.05 * beat;
       const wz = now[2];
 
-      const n = this.totalCount;
-      const outPos = new Float32Array(n * 3);
-      const outNrm = new Float32Array(n * 3);
+      const outPos = this._outPos;
+      const outNrm = this._outNrm;
       const wc = this.wingCount;
 
       // Right wing + Left wing
@@ -186,7 +190,7 @@
         outNrm[o3 + 2] = nx * side[2] + ny * up[2] + nz * ahead[2];
       }
 
-      return { pos: outPos, nrm: outNrm };
+      return this._poseOut;
     }
   }
 
@@ -236,32 +240,37 @@
         this.driftX[i] = rng.normal(0, 0.10) * width;
         this.driftY[i] = rng.uniform(0.02, 0.16) * width;
       }
+
+      // Reusable flying particle buffers
+      this._flySlots = new Int32Array(pickedCount);
+      this._flyProg = new Float32Array(pickedCount);
     }
 
     drawParticles(buf32, bufW, bufH, t, projectPickFn) {
       const invFlight = 1.0 / CFG.INTRO_FLIGHT;
-      const dot = Math.max(1, Math.round((CFG.INTRO_DOT_SIZE * bufW) / CFG.REF_WIDTH));
+      const dot = Math.max(1, Math.round((CFG.INTRO_DOT_SIZE * Math.min(bufW, bufH)) / CFG.REF_WIDTH));
       const maxX = bufW - dot;
       const maxY = bufH - dot;
 
-      // Collect currently flying indices
-      const flyingSlots = [];
-      const progresses = [];
+      const flyingSlots = this._flySlots;
+      const progresses = this._flyProg;
+      let flyCount = 0;
       for (let i = 0; i < this.dotCount; i++) {
         const p = 1.0 + (t - this.arrive[this.pick[i]]) * invFlight;
         if (p > 0.0 && p < 1.0) {
-          flyingSlots.push(i);
-          progresses.push(p);
+          flyingSlots[flyCount] = i;
+          progresses[flyCount] = p;
+          flyCount++;
         }
       }
-      if (flyingSlots.length === 0) return;
+      if (flyCount === 0) return;
 
-      const targets = projectPickFn(flyingSlots, this.pick);
+      const targets = projectPickFn(flyingSlots, flyCount, this.pick);
       const dustR = CFG.DUST_COLOR[0];
       const dustG = CFG.DUST_COLOR[1];
       const dustB = CFG.DUST_COLOR[2];
 
-      for (let k = 0; k < flyingSlots.length; k++) {
+      for (let k = 0; k < flyCount; k++) {
         const slot = flyingSlots[k];
         const p = progresses[k];
         const ease = M.smoothstep(0.0, 1.0, p);
