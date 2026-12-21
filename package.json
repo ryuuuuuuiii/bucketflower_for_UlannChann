@@ -1,0 +1,10 @@
+{
+  "name": "bucet-flower",
+  "version": "1.0.0",
+  "description": "3D Generative ASCII Lily & Rose Bouquet with Morpho Butterfly and Live Code View",
+  "main": "server.js",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  }
+}
