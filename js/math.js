@@ -479,4 +479,4 @@
     buildTube,
     PointsBuilder
   };
-})(window);
+})(typeof self !== "undefined" ? self : window);

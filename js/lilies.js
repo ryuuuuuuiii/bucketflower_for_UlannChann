@@ -111,15 +111,15 @@
           center: [ox + axis[0] * 0.45, oy + axis[1] * 0.45, oz + axis[2] * 0.45],
           radius: 1.30,
           axis: [axis[0], axis[1], axis[2]],
-          hidden: -0.75
+          hidden: -0.75,
+          lily
         });
         start += n;
       }
 
       this.petals = start;
       this.lily = new Uint8Array(this.petals);
-      this.row = new Uint8Array(this.petals);
-      this.step = new Int16Array(this.petals);
+      this.curveKey = new Uint16Array(this.petals);
       this.cosPhi = new Float32Array(this.petals);
       this.sinPhi = new Float32Array(this.petals);
       this.across = new Float32Array(this.petals);
@@ -129,14 +129,14 @@
 
       const petalCol = new Float32Array(this.petals * 3);
       const petalMat = new Uint8Array(this.petals);
+      const curveStride = this.STEPS + 1;
 
       let pOff = 0;
       for (let b = 0; b < lilyBlocks.length; b++) {
         const blk = lilyBlocks[b];
         this.lily.set(blk.lily, pOff);
-        this.row.set(blk.row, pOff);
-        this.step.set(blk.step, pOff);
         for (let i = 0; i < blk.count; i++) {
+          this.curveKey[pOff + i] = blk.row[i] * curveStride + blk.step[i];
           this.cosPhi[pOff + i] = Math.cos(blk.phi[i]);
           this.sinPhi[pOff + i] = Math.sin(blk.phi[i]);
         }
@@ -166,7 +166,8 @@
           center: [ox + axis[0] * 0.45, oy + axis[1] * 0.45, oz + axis[2] * 0.45],
           radius: 0.70,
           axis: [axis[0], axis[1], axis[2]],
-          hidden: -0.75
+          hidden: -0.75,
+          lily
         });
         start += this.stamenCount;
       }
@@ -557,4 +558,4 @@
   }
 
   global.BucetLilies = Lilies;
-})(window);
+})(typeof self !== "undefined" ? self : window);

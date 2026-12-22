@@ -188,4 +188,4 @@
   };
 
   global.BucetConfig = CFG;
-})(window);
+})(typeof self !== "undefined" ? self : window);

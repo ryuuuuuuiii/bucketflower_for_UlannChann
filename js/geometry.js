@@ -546,4 +546,4 @@
     buildPaper,
     buildRibbon
   };
-})(window);
+})(typeof self !== "undefined" ? self : window);

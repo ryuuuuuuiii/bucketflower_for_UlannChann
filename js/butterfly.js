@@ -302,4 +302,4 @@
     Butterfly,
     Intro
   };
-})(window);
+})(typeof self !== "undefined" ? self : window);

@@ -10,13 +10,17 @@
   const startGate = document.getElementById("start-gate");
   const gatePrompt = document.getElementById("gate-prompt");
 
-  const bg = new BackgroundRenderer(bgCanvas);
-
-  let painter = null;
   let isReady = false;
   let hasStarted = false;
   let pendingStartClick = null;
 
+  // Worker mode vs automatic main-thread fallback (e.g. file:// or legacy browsers)
+  let worker = null;
+  let useWorker = false;
+
+  // Main-thread fallback state (unused when OffscreenCanvas Worker is active)
+  let bgFallback = null;
+  let painterFallback = null;
   let ambientSec = 0.0;
   let timelineSec = 0.0;
   let lastFrameTime = performance.now();
@@ -31,6 +35,10 @@
     panX: 0,
     panY: 0
   };
+
+  let dragging = false;
+  let lastPtrX = 0;
+  let lastPtrY = 0;
 
   // Preserves 100% full bouquet resolution & visual appearance across desktop and mobile
   function computeRenderDimensions() {
@@ -59,13 +67,10 @@
     return { w, h, fontSize };
   }
 
-  function buildBouquetEngine() {
-    const { w, h, fontSize } = computeRenderDimensions();
-    painter = new Painter(bouquetCanvas, w, h, fontSize);
+  function markReady() {
     isReady = true;
     gatePrompt.textContent = "Klik layar untuk memulai";
     gatePrompt.classList.remove("loading");
-
     if (pendingStartClick) {
       const clickPos = pendingStartClick;
       pendingStartClick = null;
@@ -81,11 +86,28 @@
       return;
     }
     hasStarted = true;
-    timelineSec = 0.0;
-    lastRenderTime = 0;
-    bg.spawnClickBurst(clientX, clientY);
     startGate.classList.add("started");
     bouquetCanvas.classList.remove("waiting");
+
+    if (useWorker && worker) {
+      worker.postMessage({ type: "start", clientX, clientY });
+    } else {
+      timelineSec = 0.0;
+      lastRenderTime = 0;
+      if (bgFallback) bgFallback.spawnClickBurst(clientX, clientY);
+    }
+  }
+
+  function syncCameraToWorker() {
+    if (useWorker && worker) {
+      worker.postMessage({
+        type: "cam",
+        yawOffset: camState.yawOffset,
+        pitchOffset: camState.pitchOffset,
+        targetZoomMult: camState.targetZoomMult,
+        dragging
+      });
+    }
   }
 
   // Click-anywhere-to-start handlers
@@ -101,16 +123,13 @@
   });
 
   // Gentle interactive 3D orbit & zoom after starting
-  let dragging = false;
-  let lastPtrX = 0;
-  let lastPtrY = 0;
-
   bouquetCanvas.addEventListener("pointerdown", (e) => {
     if (!hasStarted) return;
     dragging = true;
     lastPtrX = e.clientX;
     lastPtrY = e.clientY;
     bouquetCanvas.setPointerCapture(e.pointerId);
+    syncCameraToWorker();
   });
 
   bouquetCanvas.addEventListener("pointermove", (e) => {
@@ -121,10 +140,13 @@
     lastPtrY = e.clientY;
     camState.yawOffset -= dx * 0.0065;
     camState.pitchOffset = Math.max(-45, Math.min(48, camState.pitchOffset + dy * 0.22));
+    syncCameraToWorker();
   });
 
   function endDrag() {
+    if (!dragging) return;
     dragging = false;
+    syncCameraToWorker();
   }
   bouquetCanvas.addEventListener("pointerup", endDrag);
   bouquetCanvas.addEventListener("pointercancel", endDrag);
@@ -134,6 +156,7 @@
     camState.yawOffset = 0;
     camState.pitchOffset = 0;
     camState.targetZoomMult = 1.0;
+    syncCameraToWorker();
   });
 
   bouquetCanvas.addEventListener(
@@ -143,13 +166,16 @@
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       camState.targetZoomMult = Math.max(0.75, Math.min(2.8, camState.targetZoomMult * factor));
+      syncCameraToWorker();
     },
     { passive: false }
   );
 
-  // Pause rendering when tab is in background to save mobile battery & heat
+  // Pause rendering when browser tab is backgrounded to save mobile battery & heat
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
+    if (useWorker && worker) {
+      worker.postMessage({ type: "visibility", hidden: document.hidden });
+    } else if (!document.hidden) {
       lastFrameTime = performance.now();
     }
   });
@@ -159,57 +185,142 @@
   let lastVW = window.innerWidth;
   let lastVH = window.innerHeight;
   window.addEventListener("resize", () => {
-    bg.resize();
-    if (Math.abs(window.innerWidth - lastVW) < 28 && Math.abs(window.innerHeight - lastVH) < 28) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (useWorker && worker) {
+      worker.postMessage({ type: "resizeBg", viewW: vw, viewH: vh });
+    } else if (bgFallback) {
+      bgFallback.resize(vw, vh);
+    }
+
+    if (Math.abs(vw - lastVW) < 28 && Math.abs(vh - lastVH) < 28) {
       return;
     }
-    lastVW = window.innerWidth;
-    lastVH = window.innerHeight;
+    lastVW = vw;
+    lastVH = vh;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (isReady) {
-        const { w, h, fontSize } = computeRenderDimensions();
-        painter = new Painter(bouquetCanvas, w, h, fontSize);
+      if (!isReady) return;
+      const { w, h, fontSize } = computeRenderDimensions();
+      if (useWorker && worker) {
+        worker.postMessage({ type: "resizeBouquet", w, h, fontSize });
+      } else {
+        painterFallback = new Painter(bouquetCanvas, w, h, fontSize);
       }
     }, 280);
   });
 
-  // Native 30 FPS cinema pacing (matches original generative film & halves mobile CPU/battery load without changing visuals)
-  const FRAME_INTERVAL_MS = 1000 / CFG.FPS;
-
-  function tick(now) {
-    requestAnimationFrame(tick);
-    if (document.hidden) return;
-
-    const elapsed = now - lastRenderTime;
-    if (!dragging && elapsed < FRAME_INTERVAL_MS - 1.2) {
-      return;
+  function waitForFonts() {
+    if (document.fonts && document.fonts.ready) {
+      return Promise.race([
+        document.fonts.ready,
+        new Promise((resolve) => setTimeout(resolve, 450))
+      ]);
     }
+    return Promise.resolve();
+  }
+
+  // Fallback main-thread loop (only runs if Worker/OffscreenCanvas is unavailable)
+  const FRAME_INTERVAL_MS = 1000 / CFG.FPS;
+  function tickFallback(now) {
+    requestAnimationFrame(tickFallback);
+    if (document.hidden) return;
+    const elapsed = now - lastRenderTime;
+    if (!dragging && elapsed < FRAME_INTERVAL_MS - 1.2) return;
 
     const dt = Math.min((now - lastFrameTime) / 1000.0, 0.08);
     lastFrameTime = now;
     lastRenderTime = now;
     ambientSec += dt;
 
-    if (hasStarted && painter) {
+    if (hasStarted && painterFallback) {
       timelineSec += dt;
       camState.zoomMult += (camState.targetZoomMult - camState.zoomMult) * Math.min(1, dt * 10);
-      lastStats = painter.draw(timelineSec, camState);
+      lastStats = painterFallback.draw(timelineSec, camState);
     }
-
-    bg.draw(ambientSec, dt, lastStats);
+    if (bgFallback) {
+      bgFallback.draw(ambientSec, dt, lastStats);
+    }
   }
 
-  requestAnimationFrame(tick);
-
-  if (document.fonts && document.fonts.ready) {
-    Promise.race([
-      document.fonts.ready,
-      new Promise((resolve) => setTimeout(resolve, 450))
-    ]).then(() => {
-      setTimeout(buildBouquetEngine, 20);
+  function startMainThreadFallback() {
+    if (useWorker || bgFallback) return;
+    bgFallback = new BackgroundRenderer(bgCanvas, window.innerWidth, window.innerHeight);
+    lastFrameTime = performance.now();
+    requestAnimationFrame(tickFallback);
+    waitForFonts().then(() => {
+      setTimeout(() => {
+        const { w, h, fontSize } = computeRenderDimensions();
+        painterFallback = new Painter(bouquetCanvas, w, h, fontSize);
+        markReady();
+      }, 20);
     });
+  }
+
+  // Primary path: OffscreenCanvas Web Worker keeps the UI main thread 100% idle & buttery smooth!
+  const canTryWorker =
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof HTMLCanvasElement !== "undefined" &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
+    window.location.protocol !== "file:";
+
+  if (canTryWorker) {
+    let workerBooted = false;
+    const fallbackTimer = setTimeout(() => {
+      if (!workerBooted) {
+        if (worker) {
+          worker.terminate();
+          worker = null;
+        }
+        startMainThreadFallback();
+      }
+    }, 1200);
+
+    try {
+      worker = new Worker("js/render-worker.js");
+      worker.onerror = () => {
+        if (!workerBooted) {
+          clearTimeout(fallbackTimer);
+          worker.terminate();
+          worker = null;
+          startMainThreadFallback();
+        }
+      };
+      worker.onmessage = (e) => {
+        const msg = e.data;
+        if (!msg || !msg.type) return;
+
+        if (msg.type === "alive" && !workerBooted) {
+          workerBooted = true;
+          clearTimeout(fallbackTimer);
+          useWorker = true;
+
+          const offBg = bgCanvas.transferControlToOffscreen();
+          const offBouquet = bouquetCanvas.transferControlToOffscreen();
+          worker.postMessage(
+            { type: "initBg", canvas: offBg, viewW: window.innerWidth, viewH: window.innerHeight },
+            [offBg]
+          );
+
+          waitForFonts().then(() => {
+            const { w, h, fontSize } = computeRenderDimensions();
+            // Build tiny glyph bitmap atlas with loaded webfont on main thread (<2ms), then transfer to Worker
+            const atlasData = Painter.buildAtlasData(fontSize);
+            worker.postMessage(
+              { type: "initBouquet", canvas: offBouquet, w, h, fontSize, atlasData },
+              [offBouquet, atlasData.atlas.buffer, atlasData.tokenLen.buffer, atlasData.tokens.buffer]
+            );
+          });
+        } else if (msg.type === "ready") {
+          markReady();
+        }
+      };
+    } catch (_) {
+      clearTimeout(fallbackTimer);
+      startMainThreadFallback();
+    }
   } else {
-    setTimeout(buildBouquetEngine, 20);
+    startMainThreadFallback();
   }
 })();

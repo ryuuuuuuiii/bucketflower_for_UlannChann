@@ -30,7 +30,6 @@
     [1.00, hexToRGB("#1b213d")]
   ];
 
-  // Pixel-art palette constants (packed ABGR Uint32)
   const COL = {
     moonCore: packRGB(255, 253, 240),
     moonLit: packRGB(232, 242, 255),
@@ -93,11 +92,13 @@
   };
 
   class BackgroundRenderer {
-    constructor(canvas) {
+    constructor(canvas, viewW, viewH) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d", { alpha: false });
       this.ctx.imageSmoothingEnabled = false;
 
+      this.viewW = viewW || (typeof window !== "undefined" ? window.innerWidth : 1280);
+      this.viewH = viewH || (typeof window !== "undefined" ? window.innerHeight : 800);
       this.pw = 320;
       this.ph = 180;
       this.imageData = null;
@@ -121,14 +122,24 @@
       this.meteor = null;
       this.nextMeteor = 4.0 + Math.random() * 5.0;
 
-      this.resize();
+      // Cached dithered rose aura pixel indices for O(litPixels) steady-state blitting
+      this._cachedAuraR = -1;
+      this._cachedAuraIdx = null;
+
+      this.resize(this.viewW, this.viewH);
     }
 
-    resize() {
-      const vw = Math.max(240, window.innerWidth);
-      const vh = Math.max(240, window.innerHeight);
+    resize(viewW, viewH) {
+      if (viewW && viewH) {
+        this.viewW = viewW;
+        this.viewH = viewH;
+      } else if (typeof window !== "undefined") {
+        this.viewW = window.innerWidth;
+        this.viewH = window.innerHeight;
+      }
+      const vw = Math.max(240, this.viewW);
+      const vh = Math.max(240, this.viewH);
       const aspect = vw / vh;
-      // Crisp 16-bit pixel-art grid (~196 pixels along the shorter dimension)
       const baseShort = 196;
       if (aspect >= 1.0) {
         this.ph = baseShort;
@@ -145,6 +156,8 @@
       this.imageData = this.ctx.createImageData(this.pw, this.ph);
       this.buf32 = new Uint32Array(this.imageData.data.buffer);
       this.staticBuf = new Uint32Array(this.pw * this.ph);
+      this._cachedAuraR = -1;
+      this._cachedAuraIdx = null;
 
       this._bakeStaticPixelLandscape();
       this._seedLivingPixelEntities();
@@ -188,7 +201,6 @@
         const [v0, c0] = SKY_STOPS[sIdx];
         const [v1, c1] = SKY_STOPS[sIdx + 1];
         const t = Math.max(0, Math.min(1, (v - v0) / Math.max(0.0001, v1 - v0)));
-        // Quantize to 6 discrete sub-bands per segment with Bayer 4x4 dithering
         const steps = 6;
         const scaled = t * steps;
         const band = Math.floor(scaled);
@@ -226,14 +238,12 @@
           const dy = y - my;
           const dist = Math.sqrt(dx * dx + dy * dy);
           if (dist <= mr + 0.35) {
-            // Crisp pixel moon disc with lit upper-left & shaded lower-right
             const shadeVal = (dx * 0.65 + dy * 0.75) / mr;
             let col = COL.moonLit;
             if (shadeVal < -0.25) col = COL.moonCore;
             else if (shadeVal > 0.55) col = COL.moonShade;
             else if (shadeVal > 0.20) col = COL.moonMid;
 
-            // Pixel lunar maria clusters
             const c1 = Math.hypot(dx - mr * 0.24, dy + mr * 0.14) < mr * 0.27;
             const c2 = Math.hypot(dx + mr * 0.20, dy - mr * 0.22) < mr * 0.21;
             const c3 = Math.hypot(dx - mr * 0.05, dy - mr * 0.12) < mr * 0.15;
@@ -242,7 +252,6 @@
             }
             buf[y * pw + x] = col;
           } else if (dist < haloR) {
-            // Dithered concentric pixel moonlight halo
             const norm = 1.0 - (dist - mr) / (haloR - mr);
             const strength = norm * norm;
             const bayer = BAYER4[bayerRow + (x & 3)];
@@ -254,7 +263,7 @@
         }
       }
 
-      // 3. Far Pixel Mountain Range (with moonlit left slopes & shadowed right slopes!)
+      // 3. Far Pixel Mountain Range
       const farH = new Int16Array(pw);
       for (let x = 0; x < pw; x++) {
         const u = x / pw;
@@ -268,7 +277,6 @@
       for (let x = 0; x < pw; x++) {
         const topY = farH[x];
         const slope = farH[Math.min(pw - 1, x + 2)] - farH[Math.max(0, x - 2)];
-        // Negative slope means rising toward the right -> left-facing slope lit by the left moon!
         const isLitSlope = slope < 0;
         for (let y = Math.max(0, topY); y < this.lakeTop; y++) {
           const depthFromRidge = y - topY;
@@ -282,7 +290,6 @@
         }
       }
 
-      // Dithered valley mist between far mountains and mid pine hills
       for (let y = Math.round(ph * 0.73); y < this.lakeTop; y++) {
         const mistT = (y - ph * 0.73) / Math.max(1, this.lakeTop - ph * 0.73);
         const bayerRow = (y & 3) * 4;
@@ -297,7 +304,6 @@
       const midH = new Int16Array(pw);
       for (let x = 0; x < pw; x++) {
         const u = x / pw;
-        // Dip gently in the center valley so the bouquet stands framed by hills
         const valleyOpen = 0.35 * Math.exp(-Math.pow((u - 0.5) / 0.23, 2));
         const hVal =
           Math.sin(u * Math.PI * 2.8 + 2.0) * 0.55 +
@@ -315,7 +321,6 @@
         }
       }
 
-      // Stamp crisp pixel-art evergreen pine trees along the mid ridge
       const treeStep = 5;
       for (let tx = 3; tx < pw - 3; tx += treeStep) {
         const u = tx / pw;
@@ -326,7 +331,6 @@
 
         for (let ty = 0; ty < treeH; ty++) {
           const py = baseY - treeH + ty;
-          // Tiered serrated pine silhouette
           const tier = (ty + (ty > 3 ? 1 : 0)) >> 1;
           const halfW = Math.min(4, Math.floor((ty * 0.48) + ((ty % 3 === 2) ? 0 : 0.4)));
           for (let dx = -halfW; dx <= halfW; dx++) {
@@ -336,7 +340,7 @@
         }
       }
 
-      // 5. Pixel-Art Moonlit Valley Lake (dithered water gradient)
+      // 5. Pixel-Art Moonlit Valley Lake
       const lakeSpan = Math.max(1, this.lakeBot - this.lakeTop);
       for (let y = this.lakeTop; y < this.lakeBot; y++) {
         const t = (y - this.lakeTop) / lakeSpan;
@@ -346,12 +350,8 @@
         const bayerRow = (y & 3) * 4;
         for (let x = 0; x < pw; x++) {
           const q = lt > BAYER4[bayerRow + (x & 3)] ? 1 : 0;
-          const r = q ? cB[0] : cA[0];
-          const g = q ? cB[1] : cA[1];
-          const b = q ? cB[2] : cA[2];
-          buf[y * pw + x] = packRGB(r, g, b);
+          buf[y * pw + x] = packRGB(q ? cB[0] : cA[0], q ? cB[1] : cA[1], q ? cB[2] : cA[2]);
         }
-        // Subtle 1px shoreline highlight at lake top
         if (y === this.lakeTop) {
           for (let x = 0; x < pw; x += 2) {
             this._blendPx(buf, x, y, 120, 162, 218, 0.22);
@@ -377,17 +377,65 @@
       }
     }
 
+    // Pre-bakes a cloud's exact pixel offsets & colors once so per-frame drawing does zero circle math!
+    _bakeCloudSprite(w, puffs) {
+      const dxList = [];
+      const dyList = [];
+      const colList = [];
+      const ditherBottomList = [];
+      const flatRelY = 3;
+
+      for (let ry = -14; ry <= flatRelY; ry++) {
+        for (let rx = -w; rx <= w; rx++) {
+          let inside = false;
+          let nearTop = false;
+          for (let p = 0; p < puffs.length; p++) {
+            const pf = puffs[p];
+            const dx = rx - pf[0];
+            const dy = (ry - pf[1]) * 1.25;
+            const r = pf[2];
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= r * r) {
+              inside = true;
+              if (dy < -r * 0.45 && d2 >= (r - 1.4) * (r - 1.4)) {
+                nearTop = true;
+              }
+            }
+          }
+          if (!inside) continue;
+          let col = COL.cloudMid;
+          if (nearTop) col = COL.cloudTop;
+          else if (ry >= flatRelY - 1) col = COL.cloudBot;
+          dxList.push(rx);
+          dyList.push(ry);
+          colList.push(col);
+          ditherBottomList.push(ry === flatRelY ? 1 : 0);
+        }
+      }
+      return {
+        count: dxList.length,
+        dx: new Int16Array(dxList),
+        dy: new Int16Array(dyList),
+        col: new Uint32Array(colList),
+        isBottom: new Uint8Array(ditherBottomList)
+      };
+    }
+
     _seedLivingPixelEntities() {
       const pw = this.pw;
       const ph = this.ph;
 
-      // Pixel stars (upper sky)
       this.stars = [];
       const starCount = Math.round((pw * ph) / 950);
       for (let i = 0; i < starCount; i++) {
+        const sx = Math.floor(Math.random() * pw);
+        const sy = Math.floor(Math.random() * (ph * 0.64));
+        const mdx = sx - this.moonX;
+        const mdy = sy - this.moonY;
+        if (mdx * mdx + mdy * mdy < (this.moonR + 3) * (this.moonR + 3)) continue;
         this.stars.push({
-          x: Math.floor(Math.random() * pw),
-          y: Math.floor(Math.random() * (ph * 0.64)),
+          x: sx,
+          y: sy,
           speed: 1.0 + Math.random() * 2.4,
           phase: Math.random() * TAU,
           cross: i % 6 === 0,
@@ -395,7 +443,7 @@
         });
       }
 
-      // Pixel-art clouds (multi-puff silhouettes)
+      // Pre-baked pixel cloud sprites
       this.clouds = [];
       const cloudCount = 5;
       for (let i = 0; i < cloudCount; i++) {
@@ -411,23 +459,43 @@
           y: Math.round(ph * (0.10 + (i % 3) * 0.085) + Math.random() * 8),
           w,
           speed: 1.3 + (i % 3) * 0.65,
-          puffs
+          sprite: this._bakeCloudSprite(w, puffs)
         });
       }
 
-      // Rolling dithered valley mist puffs
+      // Precompute mist puff falloff masks
       this.mistPuffs = [];
       for (let i = 0; i < 6; i++) {
+        const rx = Math.round(pw * (0.13 + (i % 3) * 0.04));
+        const ry = 4 + (i % 2) * 2;
+        const mDx = [];
+        const mDy = [];
+        const mVal = [];
+        for (let dy = -ry; dy <= ry; dy++) {
+          const ny = dy / ry;
+          for (let dx = -rx; dx <= rx; dx++) {
+            const nx = dx / rx;
+            const f = (1.0 - (nx * nx + ny * ny)) * 0.65;
+            if (f > 0) {
+              mDx.push(dx);
+              mDy.push(dy);
+              mVal.push(f);
+            }
+          }
+        }
         this.mistPuffs.push({
           x: (pw * i) / 6,
           y: this.lakeTop - 2 + (i % 3) * 2,
-          rx: Math.round(pw * (0.13 + (i % 3) * 0.04)),
-          ry: 4 + (i % 2) * 2,
-          speed: (i % 2 === 0 ? 1 : -0.8) * (1.6 + (i % 3) * 0.5)
+          rx,
+          ry,
+          speed: (i % 2 === 0 ? 1 : -0.8) * (1.6 + (i % 3) * 0.5),
+          count: mDx.length,
+          dx: new Int16Array(mDx),
+          dy: new Int16Array(mDy),
+          val: new Float32Array(mVal)
         });
       }
 
-      // Lake water drop ripples
       this.ripples = [];
       for (let i = 0; i < 4; i++) {
         this.ripples.push({
@@ -438,7 +506,6 @@
         });
       }
 
-      // Wind-swaying pixel meadow grass & pixel wildflowers
       this.grass = [];
       const spacing = 2;
       for (let x = 1; x < pw - 1; x += spacing) {
@@ -447,7 +514,7 @@
         const baseH = Math.max(4, Math.round((5 + ((x * 19) % 9)) * edgeFrame * (ph / 196)));
         const baseY = ph - 1 - ((x * 7) % 4);
         const flowerRoll = (x * 31) % 29;
-        let flowerType = 0; // 0 none, 1 pink, 2 cyan, 3 gold
+        let flowerType = 0;
         if (flowerRoll === 0) flowerType = 1;
         else if (flowerRoll === 9) flowerType = 2;
         else if (flowerRoll === 18) flowerType = 3;
@@ -456,6 +523,7 @@
           x,
           baseY,
           h: baseH,
+          invH2: 1.0 / (baseH * baseH),
           lean: (((x * 11) % 5) - 2) * 0.35,
           phase: u * 8.0 + ((x * 3) % 5) * 0.35,
           front: (x / spacing) % 2 === 0,
@@ -463,7 +531,6 @@
         });
       }
 
-      // Blinking pixel fireflies (kunang-kunang)
       this.fireflies = [];
       const flyCount = 26;
       for (let i = 0; i < flyCount; i++) {
@@ -481,7 +548,6 @@
         });
       }
 
-      // Wind-blown pixel flower petals
       this.petals = [];
       for (let i = 0; i < 16; i++) {
         this.petals.push({
@@ -495,13 +561,11 @@
       }
     }
 
-    setPointer() {
-      // Kept for API compatibility; pixel scene stays steady & crisp
-    }
+    setPointer() {}
 
     spawnClickBurst(clientX, clientY) {
-      const px = Math.round((clientX / Math.max(1, window.innerWidth)) * this.pw);
-      const py = Math.round((clientY / Math.max(1, window.innerHeight)) * this.ph);
+      const px = Math.round((clientX / Math.max(1, this.viewW)) * this.pw);
+      const py = Math.round((clientY / Math.max(1, this.viewH)) * this.ph);
       for (let i = 0; i < 24; i++) {
         const a = (TAU * i) / 24 + (Math.random() - 0.5) * 0.2;
         const sp = 16 + Math.random() * 48;
@@ -524,41 +588,35 @@
       });
     }
 
-    _drawPixelCloud(buf, cx, cy, cloud) {
+    _getAuraMask(auraR) {
+      if (this._cachedAuraR === auraR && this._cachedAuraIdx) {
+        return this._cachedAuraIdx;
+      }
       const pw = this.pw;
       const ph = this.ph;
-      const flatY = cy + 3;
-      const minX = Math.max(0, cx - cloud.w);
-      const maxX = Math.min(pw - 1, cx + cloud.w);
-      const minY = Math.max(0, cy - 14);
-      const maxY = Math.min(ph - 1, flatY);
-
-      for (let y = minY; y <= maxY; y++) {
-        for (let x = minX; x <= maxX; x++) {
-          let inside = false;
-          let nearTop = false;
-          for (let p = 0; p < cloud.puffs.length; p++) {
-            const pf = cloud.puffs[p];
-            const dx = x - (cx + pf[0]);
-            const dy = (y - (cy + pf[1])) * 1.25;
-            const r = pf[2];
-            const d2 = dx * dx + dy * dy;
-            if (d2 <= r * r) {
-              inside = true;
-              if (dy < -r * 0.45 && d2 >= (r - 1.4) * (r - 1.4)) {
-                nearTop = true;
-              }
-            }
+      const acx = pw >> 1;
+      const acy = Math.round(ph * 0.48);
+      const ax0 = Math.max(0, acx - auraR);
+      const ax1 = Math.min(pw - 1, acx + auraR);
+      const ay0 = Math.max(0, acy - auraR);
+      const ay1 = Math.min(ph - 1, acy + auraR);
+      const indices = [];
+      for (let y = ay0; y <= ay1; y++) {
+        const bayerRow = (y & 3) * 4;
+        const dy = (y - acy) / auraR;
+        const dy2 = dy * dy;
+        const rowOff = y * pw;
+        for (let x = ax0; x <= ax1; x++) {
+          const dx = (x - acx) / auraR;
+          const f = 1.0 - (dx * dx + dy2);
+          if (f > 0 && f * f * 0.72 > BAYER4[bayerRow + (x & 3)]) {
+            indices.push(rowOff + x);
           }
-          if (!inside) continue;
-          // Dithered soft cloud bottom
-          if (y === flatY && ((x + y) & 1) === 1) continue;
-          let col = COL.cloudMid;
-          if (nearTop) col = COL.cloudTop;
-          else if (y >= flatY - 1) col = COL.cloudBot;
-          buf[y * pw + x] = col;
         }
       }
+      this._cachedAuraR = auraR;
+      this._cachedAuraIdx = new Int32Array(indices);
+      return this._cachedAuraIdx;
     }
 
     draw(timeSec, dt, sceneHint) {
@@ -566,25 +624,19 @@
       const ph = this.ph;
       const buf = this.buf32;
 
-      // 1. Copy pre-baked pixel sky, moon, mountains, pines & lake (0.05ms!)
+      // 1. Blit pre-baked pixel sky, moon, mountains, pines & lake
       buf.set(this.staticBuf);
 
-      // 2. Twinkling Pixel Stars (1x1 & 5-pixel '+' crosses)
+      // 2. Twinkling Pixel Stars
       for (let i = 0; i < this.stars.length; i++) {
         const s = this.stars[i];
-        // Skip stars inside moon disc
-        const mdx = s.x - this.moonX;
-        const mdy = s.y - this.moonY;
-        if (mdx * mdx + mdy * mdy < (this.moonR + 3) * (this.moonR + 3)) continue;
-
         const tw = 0.5 + 0.5 * Math.sin(timeSec * s.speed + s.phase);
         if (tw < 0.22) {
-          this._setPx(buf, s.x, s.y, COL.starDim);
+          buf[s.y * pw + s.x] = COL.starDim;
         } else if (tw < 0.78 || !s.cross) {
-          this._setPx(buf, s.x, s.y, s.warm ? COL.starWarm : COL.starMid);
+          buf[s.y * pw + s.x] = s.warm ? COL.starWarm : COL.starMid;
         } else {
-          // Bright pixel '+' sparkle
-          this._setPx(buf, s.x, s.y, COL.starBright);
+          buf[s.y * pw + s.x] = COL.starBright;
           this._setPx(buf, s.x - 1, s.y, COL.starMid);
           this._setPx(buf, s.x + 1, s.y, COL.starMid);
           this._setPx(buf, s.x, s.y - 1, COL.starMid);
@@ -613,22 +665,32 @@
           const hx = Math.round(m.x + m.vx * m.life);
           const hy = Math.round(m.y + m.vy * m.life);
           for (let step = 0; step < 6; step++) {
-            const sx = Math.round(hx - (m.vx * step * 0.018));
-            const sy = Math.round(hy - (m.vy * step * 0.018));
+            const sx = Math.round(hx - m.vx * step * 0.018);
+            const sy = Math.round(hy - m.vy * step * 0.018);
             this._setPx(buf, sx, sy, step === 0 ? COL.starBright : step < 3 ? COL.starMid : COL.starDim);
           }
         }
       }
 
-      // 4. Drifting Pixel-Art Night Clouds
+      // 4. Drifting Pre-Baked Pixel Clouds
       for (let i = 0; i < this.clouds.length; i++) {
         const c = this.clouds[i];
         c.x += c.speed * dt;
         if (c.x - c.w > pw + 10) c.x = -c.w - 10;
-        this._drawPixelCloud(buf, Math.round(c.x), c.y, c);
+        const cx = Math.round(c.x);
+        const cy = c.y;
+        const sp = c.sprite;
+        for (let k = 0; k < sp.count; k++) {
+          const px = cx + sp.dx[k];
+          if (px < 0 || px >= pw) continue;
+          const py = cy + sp.dy[k];
+          if (py < 0 || py >= ph) continue;
+          if (sp.isBottom[k] && ((px + py) & 1) === 1) continue;
+          buf[py * pw + px] = sp.col[k];
+        }
       }
 
-      // 5. Rolling Dithered Pixel Mist along the Pine Valley
+      // 5. Rolling Pre-Masked Dithered Valley Mist
       for (let i = 0; i < this.mistPuffs.length; i++) {
         const mp = this.mistPuffs[i];
         mp.x += mp.speed * dt;
@@ -636,55 +698,48 @@
         if (mp.x + mp.rx < 0) mp.x = pw + mp.rx;
         const cx = Math.round(mp.x);
         const cy = mp.y;
-        const x0 = Math.max(0, cx - mp.rx);
-        const x1 = Math.min(pw - 1, cx + mp.rx);
-        const y0 = Math.max(0, cy - mp.ry);
-        const y1 = Math.min(ph - 1, cy + mp.ry);
-        for (let y = y0; y <= y1; y++) {
-          const dy = (y - cy) / mp.ry;
-          const bayerRow = (y & 3) * 4;
-          for (let x = x0; x <= x1; x++) {
-            const dx = (x - cx) / mp.rx;
-            const falloff = 1.0 - (dx * dx + dy * dy);
-            if (falloff > 0 && falloff * 0.65 > BAYER4[bayerRow + (x & 3)]) {
-              this._blendPx(buf, x, y, 142, 178, 230, 0.16);
-            }
+        for (let k = 0; k < mp.count; k++) {
+          const px = cx + mp.dx[k];
+          if (px < 0 || px >= pw) continue;
+          const py = cy + mp.dy[k];
+          if (py < 0 || py >= ph) continue;
+          if (mp.val[k] > BAYER4[((py & 3) * 4) + (px & 3)]) {
+            const idx = py * pw + px;
+            const dst = buf[idx];
+            const nr = ((dst & 255) * 0.84 + 142 * 0.16) | 0;
+            const ng = (((dst >> 8) & 255) * 0.84 + 178 * 0.16) | 0;
+            const nb = (((dst >> 16) & 255) * 0.84 + 230 * 0.16) | 0;
+            buf[idx] = (0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
           }
         }
       }
 
-      // 6. Subtle Dithered Rose-Blossom Ambient Pixel Aura behind the central bouquet
+      // 6. Cached Dithered Rose-Blossom Ambient Pixel Aura
       const bloomLevel = sceneHint ? sceneHint.bloom : 0.35;
       const auraR = Math.round(Math.min(pw, ph) * (0.34 + 0.06 * bloomLevel));
-      const acx = pw >> 1;
-      const acy = Math.round(ph * 0.48);
-      const ax0 = Math.max(0, acx - auraR);
-      const ax1 = Math.min(pw - 1, acx + auraR);
-      const ay0 = Math.max(0, acy - auraR);
-      const ay1 = Math.min(ph - 1, acy + auraR);
-      for (let y = ay0; y <= ay1; y++) {
-        const bayerRow = (y & 3) * 4;
-        const dy = (y - acy) / auraR;
-        const dy2 = dy * dy;
-        for (let x = ax0; x <= ax1; x++) {
-          const dx = (x - acx) / auraR;
-          const f = 1.0 - (dx * dx + dy2);
-          if (f > 0 && f * f * 0.72 > BAYER4[bayerRow + (x & 3)]) {
-            this._blendPx(buf, x, y, 224, 66, 138, 0.13);
-          }
-        }
+      const auraIdx = this._getAuraMask(auraR);
+      for (let i = 0; i < auraIdx.length; i++) {
+        const idx = auraIdx[i];
+        const dst = buf[idx];
+        const nr = ((dst & 255) * 0.87 + 224 * 0.13) | 0;
+        const ng = (((dst >> 8) & 255) * 0.87 + 66 * 0.13) | 0;
+        const nb = (((dst >> 16) & 255) * 0.87 + 138 * 0.13) | 0;
+        buf[idx] = (0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
       }
 
-      // 7. Animated Pixel Moon Shimmer Bars & Water Drop Ripples on the Lake
+      // 7. Animated Pixel Moon Shimmer Bars & Water Drop Ripples
       const lakeRows = Math.max(2, this.lakeBot - this.lakeTop - 2);
       for (let r = 0; r < lakeRows; r += 2) {
         const y = this.lakeTop + 1 + r;
         const t = r / lakeRows;
-        const barHalf = Math.max(1, Math.round((this.moonR * 1.15) * (1.0 - 0.55 * t) * (0.75 + 0.25 * Math.sin(timeSec * 2.4 + r * 1.3))));
+        const barHalf = Math.max(
+          1,
+          Math.round(this.moonR * 1.15 * (1.0 - 0.55 * t) * (0.75 + 0.25 * Math.sin(timeSec * 2.4 + r * 1.3)))
+        );
         const shift = Math.round(Math.sin(timeSec * 1.7 + r * 1.9) * 2.4);
         const bx = this.moonX + shift;
         for (let dx = -barHalf; dx <= barHalf; dx++) {
-          if (((dx + r) & 3) === 2) continue; // Pixel sparkle gaps
+          if (((dx + r) & 3) === 2) continue;
           this._setPx(buf, bx + dx, y, Math.abs(dx) < barHalf * 0.45 ? COL.waterSpark1 : COL.waterSpark2);
         }
       }
@@ -717,20 +772,20 @@
         const g = this.grass[i];
         const wind = globalGust + Math.sin(timeSec * 1.65 + g.phase) * 1.2 + g.lean;
         const baseCol = g.front ? COL.grassFront : COL.grassBack;
+        const invH2 = g.invH2;
         let tipX = g.x;
         let tipY = g.baseY;
 
         for (let s = 0; s <= g.h; s++) {
-          const bend = (s / g.h) * (s / g.h);
-          const px = g.x + Math.round(wind * bend);
+          const px = g.x + Math.round(wind * s * s * invH2);
           const py = g.baseY - s;
           tipX = px;
           tipY = py;
-          const isTip = s >= g.h - 1 && !g.front;
-          this._setPx(buf, px, py, isTip ? COL.grassTipLit : baseCol);
+          if (px >= 0 && px < pw && py >= 0 && py < ph) {
+            buf[py * pw + px] = s >= g.h - 1 && !g.front ? COL.grassTipLit : baseCol;
+          }
         }
 
-        // Tiny 5-pixel wildflower blossom swaying at the tip of flower stems
         if (g.flowerType > 0) {
           const petalCol =
             g.flowerType === 1
@@ -764,14 +819,14 @@
         }
         const x = Math.round(p.u * pw + Math.sin(timeSec * p.freq + p.phase) * 4);
         const y = Math.round(p.v * ph + Math.cos(timeSec * p.freq * 0.8 + p.phase) * 2);
-        const frame = Math.floor((timeSec * 4 + i) % 3);
+        const frame = ((timeSec * 4 + i) | 0) % 3;
         this._setPx(buf, x, y, COL.petalLight);
         if (frame === 0) this._setPx(buf, x + 1, y, COL.petalMid);
         else if (frame === 1) this._setPx(buf, x, y + 1, COL.petalMid);
         else this._setPx(buf, x + 1, y + 1, COL.petalMid);
       }
 
-      // 10. Blinking Pixel Fireflies (Kunang-Kunang)
+      // 10. Blinking Pixel Fireflies
       for (let i = 0; i < this.fireflies.length; i++) {
         const f = this.fireflies[i];
         f.u += f.vx * dt;
@@ -812,7 +867,7 @@
         }
       }
 
-      // 11. Click-to-Start Pixel Burst & Pixel Expanding Ring
+      // 11. Click-to-Start Pixel Burst
       for (let i = this.bursts.length - 1; i >= 0; i--) {
         const b = this.bursts[i];
         b.life += dt;
@@ -856,4 +911,4 @@
   }
 
   global.BucetBackground = BackgroundRenderer;
-})(window);
+})(typeof self !== "undefined" ? self : window);
